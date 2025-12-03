@@ -6,6 +6,7 @@ const bcrypt = require('bcryptjs');
 const cors = require('cors');
 const db = require('./db');
 const { generarToken, verificarToken } = require('./middleware/auth');
+const { validarEmail, validarPassword, verificarEmailUnico, eliminarImagenCloudinary } = require('./utils');
 
 
 const app = express();
@@ -51,10 +52,10 @@ app.post('/login', async (req, res) => {
 
       // No enviar la contraseña al cliente
       delete user.password;
-      
+
       // Generar token JWT
       const token = generarToken(user);
-      
+
       console.log('Login exitoso para:', user);
       res.json({
         user,
@@ -102,12 +103,30 @@ app.post('/register', async (req, res) => {
     console.log('Datos recibidos:', req.body);
     const { nombre, correo_electronico, password, verificar_password, avatar } = req.body;
 
+    // Validar campos requeridos
     if (!nombre || !correo_electronico || !password || !verificar_password) {
       return res.status(400).json({ message: 'Todos los campos son obligatorios' });
     }
 
+    // Validar formato de email
+    if (!validarEmail(correo_electronico)) {
+      return res.status(400).json({ message: 'Formato de email inválido' });
+    }
+
+    // Validar longitud de contraseña
+    if (!validarPassword(password)) {
+      return res.status(400).json({ message: 'La contraseña debe tener al menos 8 caracteres' });
+    }
+
+    // Validar que las contraseñas coincidan
     if (password !== verificar_password) {
       return res.status(400).json({ message: 'Las contraseñas no coinciden' });
+    }
+
+    // Verificar que el email no esté registrado
+    const emailDisponible = await verificarEmailUnico(correo_electronico, db);
+    if (!emailDisponible) {
+      return res.status(409).json({ message: 'El correo electrónico ya está registrado' });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -130,68 +149,75 @@ app.post('/register', async (req, res) => {
 });
 
 
-// 📍 OBTENER TODOS LOS USUARIOS (Ruta protegida)
+// 📍 OBTENER TODOS LOS USUARIOS (Ruta protegida con paginación y búsqueda)
 app.get('/usuarios', verificarToken, (req, res) => {
-  db.query('SELECT * FROM usuarios', (err, results) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 10;
+  const search = req.query.search || '';
+  const offset = (page - 1) * limit;
+
+  // Construir query base
+  let countSql = 'SELECT COUNT(*) as total FROM usuarios';
+  let dataSql = 'SELECT * FROM usuarios';
+  const params = [];
+
+  // Agregar búsqueda si existe
+  if (search) {
+    const whereClause = ' WHERE nombre LIKE ? OR correo_electronico LIKE ?';
+    countSql += whereClause;
+    dataSql += whereClause;
+    const searchParam = `%${search}%`;
+    params.push(searchParam, searchParam);
+  }
+
+  // Agregar paginación
+  dataSql += ' LIMIT ? OFFSET ?';
+  const dataParams = [...params, limit, offset];
+
+  // Obtener total de registros
+  db.query(countSql, params, (err, countResults) => {
     if (err) {
-      console.error('Error al obtener usuarios:', err);
+      console.error('Error al contar usuarios:', err);
       return res.status(500).json({ message: 'Error al obtener usuarios' });
     }
-    // Filtrar las contraseñas antes de enviar
-    const usuariosFiltrados = results.map(usuario => {
-      const { password, ...usuarioSinPassword } = usuario;
-      return usuarioSinPassword;
+
+    const total = countResults[0].total;
+    const totalPages = Math.ceil(total / limit);
+
+    // Obtener datos paginados
+    db.query(dataSql, dataParams, (err, results) => {
+      if (err) {
+        console.error('Error al obtener usuarios:', err);
+        return res.status(500).json({ message: 'Error al obtener usuarios' });
+      }
+
+      // Filtrar las contraseñas antes de enviar
+      const usuariosFiltrados = results.map(usuario => {
+        const { password, ...usuarioSinPassword } = usuario;
+        return usuarioSinPassword;
+      });
+
+      res.json({
+        usuarios: usuariosFiltrados,
+        pagination: {
+          total,
+          page,
+          limit,
+          totalPages
+        }
+      });
     });
-    res.json(usuariosFiltrados);
   });
 });
 
 // 📍 OBTENER USUARIO POR ID
-// 📍 LOGIN
-app.post('/login', async (req, res) => {
-  try {
-    const { correo_electronico, password } = req.body;
-    
-    if (!correo_electronico || !password) {
-      return res.status(400).json({ message: 'Todos los campos son obligatorios' });
-    }
-
-    const sql = 'SELECT * FROM usuarios WHERE correo_electronico = ?';
-    db.query(sql, [correo_electronico], async (err, results) => {
-      if (err) {
-        return res.status(500).json({ message: 'Error al iniciar sesión' });
-      }
-      
-      if (results.length === 0) {
-        return res.status(401).json({ message: 'Credenciales incorrectas' });
-      }
-
-      const user = results[0];
-      const validPassword = await bcrypt.compare(password, user.password);
-      
-      if (!validPassword) {
-        return res.status(401).json({ message: 'Credenciales incorrectas' });
-      }
-
-      res.json({
-        id: user.id,
-        nombre: user.nombre,
-        correo_electronico: user.correo_electronico,
-        avatar: user.avatar
-      });
-    });
-  } catch (error) {
-    console.error('Error en el servidor:', error);
-    res.status(500).json({ message: 'Error interno del servidor' });
-  }
-});
 
 app.get('/usuarios/:id', (req, res) => {
   const { id } = req.params;
   db.query('SELECT * FROM usuarios WHERE id = ?', [id], (err, result) => {
     if (err) return res.status(500).json({ message: 'Error al obtener usuario' });
     if (result.length === 0) return res.status(404).json({ message: 'Usuario no encontrado' });
-    
+
     const user = result[0];
     // No enviamos la contraseña
     delete user.password;
@@ -199,25 +225,74 @@ app.get('/usuarios/:id', (req, res) => {
   });
 });
 
-// 📍 ACTUALIZAR USUARIO
-app.put('/usuarios/:id', (req, res) => {
-  const { id } = req.params;
-  const { nombre, correo_electronico, avatar } = req.body;
+// 📍 ACTUALIZAR USUARIO (Protegida con JWT)
+app.put('/usuarios/:id', verificarToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { nombre, correo_electronico, avatar } = req.body;
 
-  const sql = avatar
-    ? 'UPDATE usuarios SET nombre = ?, correo_electronico = ?, avatar = ? WHERE id = ?'
-    : 'UPDATE usuarios SET nombre = ?, correo_electronico = ? WHERE id = ?';
+    // Validar formato de email si se proporciona
+    if (correo_electronico && !validarEmail(correo_electronico)) {
+      return res.status(400).json({ message: 'Formato de email inválido' });
+    }
 
-  const params = avatar ? [nombre, correo_electronico, avatar, id] : [nombre, correo_electronico, id];
+    // Verificar que el email no esté en uso por otro usuario
+    if (correo_electronico) {
+      const emailDisponible = await verificarEmailUnico(correo_electronico, db, id);
+      if (!emailDisponible) {
+        return res.status(409).json({ message: 'El correo electrónico ya está en uso' });
+      }
+    }
 
-  db.query(sql, params, (err) => {
-    if (err) return res.status(500).json({ message: 'Error al actualizar usuario' });
-    res.json({ message: 'Usuario actualizado correctamente' });
-  });
+    // Si se proporciona un nuevo avatar, eliminar el antiguo de Cloudinary
+    if (avatar) {
+      // Obtener el avatar actual del usuario
+      db.query('SELECT avatar FROM usuarios WHERE id = ?', [id], async (err, results) => {
+        if (err) {
+          console.error('Error al obtener usuario:', err);
+          return res.status(500).json({ message: 'Error al actualizar usuario' });
+        }
+
+        if (results.length > 0 && results[0].avatar) {
+          const avatarAntiguo = results[0].avatar;
+          // Eliminar imagen antigua de Cloudinary
+          const resultadoEliminacion = await eliminarImagenCloudinary(avatarAntiguo);
+          if (resultadoEliminacion.success) {
+            console.log('Avatar antiguo eliminado:', avatarAntiguo);
+          } else {
+            console.warn('No se pudo eliminar avatar antiguo:', resultadoEliminacion.message);
+          }
+        }
+
+        // Actualizar usuario con nuevo avatar
+        const sql = 'UPDATE usuarios SET nombre = ?, correo_electronico = ?, avatar = ? WHERE id = ?';
+        db.query(sql, [nombre, correo_electronico, avatar, id], (err) => {
+          if (err) {
+            console.error('Error al actualizar usuario:', err);
+            return res.status(500).json({ message: 'Error al actualizar usuario' });
+          }
+          res.json({ message: 'Usuario actualizado correctamente' });
+        });
+      });
+    } else {
+      // Actualizar sin cambiar avatar
+      const sql = 'UPDATE usuarios SET nombre = ?, correo_electronico = ? WHERE id = ?';
+      db.query(sql, [nombre, correo_electronico, id], (err) => {
+        if (err) {
+          console.error('Error al actualizar usuario:', err);
+          return res.status(500).json({ message: 'Error al actualizar usuario' });
+        }
+        res.json({ message: 'Usuario actualizado correctamente' });
+      });
+    }
+  } catch (error) {
+    console.error('Error en actualización:', error);
+    res.status(500).json({ message: 'Error interno del servidor' });
+  }
 });
 
-// 📍 ELIMINAR USUARIO
-app.delete('/usuarios/:id', (req, res) => {
+// 📍 ELIMINAR USUARIO (Protegida con JWT)
+app.delete('/usuarios/:id', verificarToken, (req, res) => {
   const { id } = req.params;
   db.query('DELETE FROM usuarios WHERE id = ?', [id], (err) => {
     if (err) return res.status(500).json({ message: 'Error al eliminar usuario' });

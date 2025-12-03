@@ -68,7 +68,7 @@ class _RegisterPageState extends State<RegisterPage> {
         'correo_electronico': correoController.text,
         'password': contrasenaController.text,
         'verificar_password': confirmarController.text,
-        'avatar': imageUrl, // ✅ Siempre envía la URL
+        'avatar': imageUrl,
       });
 
       debugPrint("📦 Enviando datos: $body");
@@ -81,18 +81,32 @@ class _RegisterPageState extends State<RegisterPage> {
         );
 
         if (response.statusCode == 201) {
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('✅ Usuario registrado exitosamente')),
+            const SnackBar(
+              content: Text('✅ Usuario registrado exitosamente'),
+              backgroundColor: Colors.green,
+            ),
           );
+          // Redirigir al login
+          Navigator.pushReplacementNamed(context, '/login');
         } else {
+          if (!mounted) return;
           final data = jsonDecode(response.body);
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('❌ ${data["message"] ?? "Error"}')),
+            SnackBar(
+              content: Text('❌ ${data["message"] ?? "Error al registrar"}'),
+              backgroundColor: Colors.red,
+            ),
           );
         }
       } catch (e) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('⚠️ Error de conexión: $e')),
+          SnackBar(
+            content: Text('⚠️ Error de conexión: $e'),
+            backgroundColor: Colors.orange,
+          ),
         );
       }
     }
@@ -144,8 +158,17 @@ class _RegisterPageState extends State<RegisterPage> {
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.email),
                 ),
-                validator: (value) =>
-                    value!.isEmpty ? 'Ingrese un correo válido' : null,
+                validator: (value) {
+                  if (value == null || value.isEmpty) {
+                    return 'Ingrese un correo';
+                  }
+                  // Validación básica de email
+                  final emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
+                  if (!emailRegex.hasMatch(value)) {
+                    return 'Formato de email inválido';
+                  }
+                  return null;
+                },
               ),
               const SizedBox(height: 16),
               TextFormField(
@@ -156,9 +179,15 @@ class _RegisterPageState extends State<RegisterPage> {
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.lock),
                 ),
-                validator: (value) => value!.length < 6
-                    ? 'Debe tener al menos 6 caracteres'
-                    : null,
+                validator: (value) {
+                  if (value == null || value.isEmpty) {
+                    return 'Ingrese una contraseña';
+                  }
+                  if (value.length < 8) {
+                    return 'Debe tener al menos 8 caracteres';
+                  }
+                  return null;
+                },
               ),
               const SizedBox(height: 16),
               TextFormField(
